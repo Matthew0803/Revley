@@ -40,102 +40,85 @@ export type PortalData = {
   subscriptions: SubscriptionWithProduct[]
 }
 
-const customers: Customer[] = [
-  { id: "cus_01", email: "test@example.com" },
-]
-
-const products: Product[] = [
-  { id: "prod_starter", name: "Starter", price: 29 },
-  { id: "prod_growth", name: "Growth", price: 79 },
-  { id: "prod_enterprise", name: "Enterprise", price: 199 },
-]
-
-const subscriptions: Subscription[] = [
-  {
-    id: "sub_01",
-    productId: "prod_starter",
-    customerId: "cus_01",
-    price: 29,
-    status: "active",
-    createdAt: "2025-11-08T12:00:00Z",
-    updatedAt: "2026-01-03T09:12:00Z",
-    deletedAt: null,
-  },
-  {
-    id: "sub_02",
-    productId: "prod_growth",
-    customerId: "cus_01",
-    price: 79,
-    status: "paused",
-    createdAt: "2025-06-19T12:00:00Z",
-    updatedAt: "2025-12-22T09:12:00Z",
-    deletedAt: null,
-  },
-  {
-    id: "sub_03",
-    productId: "prod_enterprise",
-    customerId: "cus_01",
-    price: 199,
-    status: "cancelled",
-    createdAt: "2024-03-14T12:00:00Z",
-    updatedAt: "2025-02-02T09:12:00Z",
-    deletedAt: "2025-02-10T09:12:00Z",
-  },
-]
-
-const paymentMethods: Record<string, PaymentMethod> = {
-  cus_01: {
-    brand: "Visa",
-    last4: "4242",
-    expMonth: 8,
-    expYear: 2027,
-  },
+// Internal type matching the backend snake_case response shape
+type BackendSubscription = {
+  id: string
+  customer_id: string
+  price: number
+  status: SubscriptionStatus
+  created_at: string
+  updated_at: string
+  deleted_at: string | null
+  product: {
+    id: string
+    name: string
+    price: number
+  }
 }
 
-export async function loginCustomer(
-  email: string
-): Promise<Customer> {
-  const existing = customers.find((customer) => customer.email === email)
-  if (!existing) {
+const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000"
+
+// Payment method is out of scope for this challenge; keep mocked
+const MOCKED_PAYMENT_METHOD: PaymentMethod = {
+  brand: "Visa",
+  last4: "4242",
+  expMonth: 8,
+  expYear: 2027,
+}
+
+export async function loginCustomer(email: string): Promise<Customer> {
+  const res = await fetch(
+    `${BASE_URL}/customers?email=${encodeURIComponent(email)}`
+  )
+  if (res.status === 404) {
     throw new Error("Customer does not exist")
   }
-  return existing
+  if (!res.ok) {
+    throw new Error("Login failed")
+  }
+  return res.json() as Promise<Customer>
 }
 
 export async function getCustomerPortalData(
   customerId: string
 ): Promise<PortalData> {
-  const customer = customers.find((entry) => entry.id === customerId)
-  if (!customer) {
+  // Fetch customer and subscriptions in parallel to minimise latency
+  const [customerRes, subsRes] = await Promise.all([
+    fetch(`${BASE_URL}/customers/${customerId}`),
+    fetch(`${BASE_URL}/customers/${customerId}/subscriptions`),
+  ])
+
+  if (customerRes.status === 404) {
     throw new Error("Customer not found")
   }
+  if (!customerRes.ok || !subsRes.ok) {
+    throw new Error("Failed to fetch data")
+  }
 
-  const activeSubscriptions = subscriptions
-    .filter((subscription) => subscription.customerId === customerId)
-    .filter((subscription) => !subscription.deletedAt)
-    .map((subscription) => {
-      const product = products.find(
-        (entry) => entry.id === subscription.productId
-      )
+  const customer = (await customerRes.json()) as Customer
+  const rawSubs = (await subsRes.json()) as BackendSubscription[]
 
-      if (!product) {
-        throw new Error("Product not found")
-      }
+  // Transform snake_case backend response to camelCase frontend types
+  const subscriptions: SubscriptionWithProduct[] = rawSubs.map((raw) => ({
+    id: raw.id,
+    customerId: raw.customer_id,
+    price: raw.price,
+    status: raw.status,
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+    deletedAt: raw.deleted_at,
+    product: raw.product,
+  }))
 
-      return {
-        ...subscription,
-        product,
-      }
-    })
-
-  const monthlyTotal = activeSubscriptions
-    .filter((subscription) => subscription.status === "active")
-    .reduce((total, subscription) => total + subscription.price, 0)
+  // Sum prices for active subscriptions only
+  const monthlyTotal = subscriptions
+    .filter((sub) => sub.status === "active")
+    .reduce((total, sub) => total + sub.price, 0)
 
   return {
     customer,
     monthlyTotal,
-    paymentMethod: paymentMethods[customerId],
-    subscriptions: activeSubscriptions,
+    paymentMethod: MOCKED_PAYMENT_METHOD,
+    subscriptions,
   }
 }
