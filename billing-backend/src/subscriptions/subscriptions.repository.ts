@@ -8,54 +8,30 @@ export class SubscriptionsRepository {
   constructor(private readonly supabaseService: SupabaseService) {}
 
   async findAll(): Promise<SubscriptionRecord[]> {
-    const client = this.supabaseService.getClient();
-
-    const { data: subscriptions, error: subscriptionsError } = await client 
+    // Single query using PostgREST relational select — replaces the previous
+    // N+1 pattern that issued 1 + 2N queries (one customer + one product
+    // lookup per subscription row).
+    const { data, error } = await this.supabaseService
+      .getClient()
       .from('subscriptions')
-      .select('*');
+      .select('*, customers(email), products(name)');
 
-    if (subscriptionsError) {
-      throw new Error(subscriptionsError.message);
+    if (error) {
+      throw new Error(error.message);
     }
 
-    const results: SubscriptionRecord[] = [];
-
-    for (const sub of subscriptions ?? []) {
-      const { data: customer, error: customerError } = await client
-        .from('customers')
-        .select('email')
-        .eq('id', sub.customer_id)
-        .maybeSingle();
-
-      if (customerError) {
-        throw new Error(customerError.message);
-      }
-
-      const { data: product, error: productError } = await client
-        .from('products')
-        .select('name')
-        .eq('id', sub.product_id)
-        .maybeSingle();
-
-      if (productError) {
-        throw new Error(productError.message);
-      }
-
-      results.push({
-        id: sub.id,
-        product_id: sub.product_id,
-        customer_id: sub.customer_id,
-        price: sub.price,
-        status: sub.status,
-        created_at: sub.created_at,
-        updated_at: sub.updated_at,
-        deleted_at: sub.deleted_at,
-        customer_email: customer?.email ?? null,
-        product_name: product?.name ?? null,
-      });
-    }
-
-    return results;
+    return (data ?? []).map((row) => ({
+      id: row.id,
+      product_id: row.product_id,
+      customer_id: row.customer_id,
+      price: row.price,
+      status: row.status,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      deleted_at: row.deleted_at,
+      customer_email: row.customers?.email ?? null,
+      product_name: row.products?.name ?? null,
+    }));
   }
 
   async create(payload: CreateSubscriptionDto): Promise<SubscriptionRecord> {
